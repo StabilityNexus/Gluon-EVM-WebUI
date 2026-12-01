@@ -5,7 +5,7 @@ import {
   useWriteContract,
   useWaitForTransactionReceipt,
 } from "wagmi"
-import { parseUnits, isAddress } from "viem"
+import { parseUnits, isAddress, type Hex, type TransactionReceipt } from "viem"
 import {
   StableCoinReactorABI,
   WrappedNativeABI,
@@ -71,6 +71,39 @@ type ReactorTransactionsInput = Pick<
   | "reactorAddress"
 >
 
+function useReactorReceipt({
+  hash,
+  chainId,
+}: { hash: Hex | undefined; chainId: number }) {
+  const replacement = useRef<{
+    hash: Hex | undefined
+    chainId: number
+    receipt: Pick<TransactionReceipt, "status" | "transactionHash">
+  }>()
+  const result = useWaitForTransactionReceipt({
+    hash,
+    chainId,
+    onReplaced: ({ transactionReceipt }) => {
+      // wagmi may throw while replaying a reverted replacement. Keep its mined receipt.
+      replacement.current = { hash, chainId, receipt: transactionReceipt }
+    },
+  })
+  const receipt = result.data ?? (
+    replacement.current &&
+    replacement.current.hash === hash &&
+    replacement.current.chainId === chainId
+      ? replacement.current.receipt
+      : undefined
+  )
+
+  return {
+    ...result,
+    receiptStatus: receipt?.status,
+    // A background refetch error does not erase the previously confirmed receipt.
+    isSuccess: result.isSuccess || receipt?.status === "success",
+  }
+}
+
 // writeContract never throws. Wallet and receipt errors only reach the hook state.
 function useTransactionErrorFeedback({
   action,
@@ -78,6 +111,7 @@ function useTransactionErrorFeedback({
   hash,
   writeError,
   receiptError,
+  receiptStatus,
   refetchReceipt,
   setAmount,
 }: {
@@ -86,6 +120,7 @@ function useTransactionErrorFeedback({
   hash: `0x${string}` | undefined
   writeError: Error | null
   receiptError: Error | null
+  receiptStatus: TransactionReceipt["status"] | undefined
   refetchReceipt: () => unknown
   setAmount?: (amount: string) => void
 }) {
@@ -103,16 +138,18 @@ function useTransactionErrorFeedback({
   }, [action, writeError])
 
   useEffect(() => {
-    if (!receiptError || !hash) return
+    if (!receiptError || !hash || receiptStatus === "success") return
 
     let cancelled = false
     // A receipt error alone does not prove a revert. Only the receipt status does.
-    const status = publicClient
-      ? publicClient.getTransactionReceipt({ hash }).then(
-          (receipt) => receipt.status,
-          () => undefined,
-        )
-      : Promise.resolve(undefined)
+    const status = receiptStatus
+      ? Promise.resolve(receiptStatus)
+      : publicClient
+        ? publicClient.getTransactionReceipt({ hash }).then(
+            (receipt) => receipt.status,
+            () => undefined,
+          )
+        : Promise.resolve(undefined)
 
     void status
       .then((receiptStatus) => {
@@ -145,9 +182,11 @@ function useTransactionErrorFeedback({
     return () => {
       cancelled = true
     }
-  }, [action, publicClient, hash, receiptError, refetchReceipt, setAmount])
+  }, [action, publicClient, hash, receiptError, receiptStatus, refetchReceipt, setAmount])
 
-  return Boolean(receiptError && hash) && settledReceiptError !== receiptError
+  return Boolean(receiptError && hash) &&
+    receiptStatus !== "success" &&
+    settledReceiptError !== receiptError
 }
 
 export function useReactorTransactions({
@@ -244,41 +283,51 @@ export function useReactorTransactions({
     isLoading: isApprovingTx,
     isSuccess: isApproveSuccess,
     error: approveReceiptError,
+    receiptStatus: approveReceiptStatus,
     refetch: refetchApproveReceipt,
-  } = useWaitForTransactionReceipt({
+  } = useReactorReceipt({
     hash: approveHash,
+    chainId,
   })
   const {
     isLoading: isFissionTx,
     isSuccess: isFissionSuccess,
     error: fissionReceiptError,
+    receiptStatus: fissionReceiptStatus,
     refetch: refetchFissionReceipt,
-  } = useWaitForTransactionReceipt({
+  } = useReactorReceipt({
     hash: fissionHash,
+    chainId,
   })
   const {
     isLoading: isFusionTx,
     isSuccess: isFusionSuccess,
     error: fusionReceiptError,
+    receiptStatus: fusionReceiptStatus,
     refetch: refetchFusionReceipt,
-  } = useWaitForTransactionReceipt({
+  } = useReactorReceipt({
     hash: fusionHash,
+    chainId,
   })
   const {
     isLoading: isProtonToNeutronTx,
     isSuccess: isProtonToNeutronSuccess,
     error: protonToNeutronReceiptError,
+    receiptStatus: protonToNeutronReceiptStatus,
     refetch: refetchProtonToNeutronReceipt,
-  } = useWaitForTransactionReceipt({
+  } = useReactorReceipt({
     hash: protonToNeutronHash,
+    chainId,
   })
   const {
     isLoading: isNeutronToProtonTx,
     isSuccess: isNeutronToProtonSuccess,
     error: neutronToProtonReceiptError,
+    receiptStatus: neutronToProtonReceiptStatus,
     refetch: refetchNeutronToProtonReceipt,
-  } = useWaitForTransactionReceipt({
+  } = useReactorReceipt({
     hash: neutronToProtonHash,
+    chainId,
   })
 
   useEffect(() => {
@@ -366,6 +415,7 @@ export function useReactorTransactions({
     hash: approveHash,
     writeError: approveWriteError,
     receiptError: approveReceiptError,
+    receiptStatus: approveReceiptStatus,
     refetchReceipt: refetchApproveReceipt,
   })
   const isCheckingFissionReceipt = useTransactionErrorFeedback({
@@ -374,6 +424,7 @@ export function useReactorTransactions({
     hash: fissionHash,
     writeError: fissionWriteError,
     receiptError: fissionReceiptError,
+    receiptStatus: fissionReceiptStatus,
     refetchReceipt: refetchFissionReceipt,
     setAmount,
   })
@@ -383,6 +434,7 @@ export function useReactorTransactions({
     hash: fusionHash,
     writeError: fusionWriteError,
     receiptError: fusionReceiptError,
+    receiptStatus: fusionReceiptStatus,
     refetchReceipt: refetchFusionReceipt,
     setAmount,
   })
@@ -392,6 +444,7 @@ export function useReactorTransactions({
     hash: protonToNeutronHash,
     writeError: protonToNeutronWriteError,
     receiptError: protonToNeutronReceiptError,
+    receiptStatus: protonToNeutronReceiptStatus,
     refetchReceipt: refetchProtonToNeutronReceipt,
     setAmount,
   })
@@ -401,6 +454,7 @@ export function useReactorTransactions({
     hash: neutronToProtonHash,
     writeError: neutronToProtonWriteError,
     receiptError: neutronToProtonReceiptError,
+    receiptStatus: neutronToProtonReceiptStatus,
     refetchReceipt: refetchNeutronToProtonReceipt,
     setAmount,
   })

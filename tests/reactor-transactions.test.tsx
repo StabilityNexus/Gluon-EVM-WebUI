@@ -21,8 +21,10 @@ const reactor = "0x1111111111111111111111111111111111111111"
 const wallet = "0x2222222222222222222222222222222222222222"
 const baseToken = "0x4444444444444444444444444444444444444444"
 const txHash = `0x${"ab".repeat(32)}` as const
+const replacementHash = `0x${"ef".repeat(32)}` as const
 type Input = Parameters<typeof useReactorTransactions>[0]
-type Mode = "reject" | "noFunds" | "revert" | "revertNoReason" | "replayNoFunds" | "rpcDown" | "success"
+type Mode = "reject" | "noFunds" | "revert" | "revertNoReason" | "replayNoFunds" | "rpcDown" | "success" | "replacedRevert" | "replacedSuccess"
+type RpcRequest = { method: string; params?: readonly unknown[] }
 type ReceiptStep = "success" | "reverted" | "missing" | "error" | Promise<unknown>
 type AfterReplay = ReceiptStep | ReceiptStep[]
 const clients: QueryClient[] = []
@@ -39,10 +41,18 @@ const receipt = (status: "0x0" | "0x1") => ({
   logsBloom: `0x${"00".repeat(256)}`, status, type: "0x2",
 })
 
+const transaction = () => ({
+  hash: txHash, blockHash: `0x${"cd".repeat(32)}`, blockNumber: "0x10",
+  transactionIndex: "0x0", from: wallet, to: reactor, input: "0x", value: "0x0",
+  gas: "0x5208", maxFeePerGas: "0x1", maxPriorityFeePerGas: "0x1", nonce: "0x0",
+  type: "0x2", chainId: "0xaa36a7", v: "0x0", r: "0x1", s: "0x1", accessList: [],
+})
+
 function makeProvider(mode: Mode, revertData?: Hex, afterReplay?: AfterReplay) {
   const calls: string[] = []
   const steps = afterReplay === undefined ? [] : [afterReplay].flat()
-  const request = vi.fn(async ({ method }: { method: string }) => {
+  const replaced = mode === "replacedRevert" || mode === "replacedSuccess"
+  const request = vi.fn(async ({ method, params }: RpcRequest) => {
     calls.push(method)
     if (method === "eth_getTransactionReceipt" && steps.length && calls.includes("eth_call")) {
       const step = steps.length > 1 ? steps.shift() : steps[0]
@@ -77,13 +87,25 @@ function makeProvider(mode: Mode, revertData?: Hex, afterReplay?: AfterReplay) {
         if (mode === "rpcDown") {
           throw Object.assign(new Error("Too many requests"), { code: -32005 })
         }
+        if (replaced) {
+          return params?.[0] === replacementHash
+            ? { ...receipt(mode === "replacedSuccess" ? "0x1" : "0x0"), transactionHash: replacementHash }
+            : null
+        }
         return receipt(mode === "success" ? "0x1" : "0x0")
       case "eth_getTransactionByHash":
+        if (replaced) {
+          return params?.[0] === txHash
+            ? { ...transaction(), blockHash: null, blockNumber: null, transactionIndex: null }
+            : { ...transaction(), hash: replacementHash }
+        }
+        return transaction()
+      case "eth_getBlockByNumber":
         return {
-          hash: txHash, blockHash: `0x${"cd".repeat(32)}`, blockNumber: "0x10",
-          transactionIndex: "0x0", from: wallet, to: reactor, input: "0x", value: "0x0",
-          gas: "0x5208", maxFeePerGas: "0x1", maxPriorityFeePerGas: "0x1", nonce: "0x0",
-          type: "0x2", chainId: "0xaa36a7", v: "0x0", r: "0x1", s: "0x1", accessList: [],
+          number: "0x10", hash: receipt("0x0").blockHash, timestamp: "0x1",
+          gasLimit: "0x100000", gasUsed: "0x5208", size: "0x100",
+          difficulty: "0x0", totalDifficulty: "0x0", uncles: [],
+          transactions: [{ ...transaction(), hash: replacementHash }],
         }
       case "eth_call":
         if (mode === "revertNoReason") return "0x"
@@ -442,4 +464,98 @@ describe("successful transaction", () => {
     expect(props.setAmount).toHaveBeenCalledWith("")
     expect(toast.error).not.toHaveBeenCalled()
   })
+
+  it("does not reuse a successful replacement receipt for the next transaction", async () => {
+    const { view, provider, props } = await setup("replacedSuccess", "FISSION")
+    await act(async () => { await view.result.current.handleSwap() })
+    await waitFor(() => expect(toast.success).toHaveBeenCalledOnce())
+    vi.mocked(props.setAmount).mockClear()
+    props.amount = "2"
+    view.rerender()
+
+    const nextHash = `0x${"12".repeat(32)}` as const
+    const request = provider.request.getMockImplementation()!
+    provider.request.mockImplementation(async (args: RpcRequest) => {
+      if (args.method === "eth_sendTransaction") return nextHash
+      if (args.method === "eth_getTransactionByHash" && args.params?.[0] === nextHash) {
+        return { ...transaction(), hash: nextHash }
+      }
+      if (args.method === "eth_getTransactionReceipt" && args.params?.[0] === nextHash) {
+        throw Object.assign(new Error("Too many requests"), { code: -32005 })
+      }
+      return request(args)
+    })
+    await act(async () => { await view.result.current.handleSwap() })
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledOnce())
+    expect(lastError()).toMatch(/^Fission was submitted but its final status could not be confirmed/)
+    expect(props.setAmount).toHaveBeenCalledOnce()
+    expect(props.setAmount).toHaveBeenCalledWith("")
+    expect(toast.success).toHaveBeenCalledOnce()
+    expect(view.result.current.isProcessing).toBe(false)
+  })
+})
+
+describe.each([
+  "FISSION", "FUSION", "PROTON_TO_NEUTRON", "NEUTRON_TO_PROTON", "APPROVAL",
+] as const)("%s receipt outcomes", (action) => {
+  const submit = async (view: Awaited<ReturnType<typeof setup>>["view"]) => {
+    await act(async () => {
+      if (action === "APPROVAL") view.result.current.handleApprove()
+      else await view.result.current.handleSwap()
+    })
+  }
+  const route = action === "APPROVAL" ? "FISSION" : action
+
+  it("reports a reverted speed-up with its reason and keeps the amount", async () => {
+    const { view, provider, props } = await setup(
+      "replacedRevert", route, reactorError("ReserveRatioOutOfRange"),
+    )
+    await submit(view)
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
+    expect(provider.calls).toContain("eth_getBlockByNumber")
+    expect(lastError()).toMatch(/failed.*ReserveRatioOutOfRange/)
+    expect(props.setAmount).not.toHaveBeenCalled()
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(view.result.current.isProcessing).toBe(false)
+  })
+
+  it.each(["success", "replacedSuccess"] as const)(
+    "preserves a confirmed %s and the next amount through an RPC outage",
+    async (mode) => {
+      const { view, provider, props, client } = await setup(mode, route)
+      await submit(view)
+      await waitFor(() => expect(props.refetchBaseBalance).toHaveBeenCalledOnce())
+      const successCount = vi.mocked(toast.success).mock.calls.length
+      vi.mocked(props.setAmount).mockClear()
+      vi.mocked(props.refetchBaseBalance).mockClear()
+      props.amount = "2"
+      view.rerender()
+
+      const request = provider.request.getMockImplementation()!
+      provider.request.mockImplementation(async (args: RpcRequest) => {
+        if (args.method === "eth_getTransactionReceipt") {
+          provider.calls.push(args.method)
+          throw Object.assign(new Error("Too many requests"), { code: -32005 })
+        }
+        return request(args)
+      })
+      await act(async () => { await client.refetchQueries({ type: "active" }) })
+      await waitFor(() =>
+        expect(client.getQueryCache().getAll().some((query) => query.state.status === "error")).toBe(true),
+      )
+
+      expect(toast.error).not.toHaveBeenCalled()
+      expect(props.setAmount).not.toHaveBeenCalled()
+      expect(view.result.current.isProcessing).toBe(false)
+
+      provider.request.mockImplementation(request)
+      await act(async () => { await client.refetchQueries({ type: "active" }) })
+      expect(toast.success).toHaveBeenCalledTimes(successCount)
+      expect(toast.error).not.toHaveBeenCalled()
+      expect(props.setAmount).not.toHaveBeenCalled()
+      expect(props.refetchBaseBalance).not.toHaveBeenCalled()
+    },
+  )
 })
