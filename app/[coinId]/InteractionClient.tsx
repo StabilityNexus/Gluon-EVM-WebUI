@@ -1,9 +1,11 @@
 "use client"
 
+import { useEffect, type ReactNode } from "react"
 import { useSearchParams } from "next/navigation"
 import Link from "next/link"
 import { isAddress } from "viem"
-import { useChainId, useReadContract } from "wagmi"
+import { useAccount, useChainId, useReadContract, useSwitchChain } from "wagmi"
+import { Button } from "@/components/ui/button"
 import { FactoryABI } from "@/utils/abi/Factory"
 import { StableCoinFactories } from "@/utils/addresses"
 import { getGluonNetwork } from "@/utils/networks"
@@ -17,16 +19,51 @@ import { MissingReactorAddress } from "./components/MissingReactorAddress"
 export default function InteractionClient({ coinId }: { coinId: string }) {
   const searchParams = useSearchParams()
   const reactorAddress = coinId === "c" ? searchParams.get("coin") : coinId
+  // The optional chain parameter names the reactor's network. Unsupported values are ignored.
+  const chainParam = searchParams.get("chain")
+  const linkedChainId =
+    chainParam && /^\d+$/.test(chainParam)
+      ? getGluonNetwork(Number(chainParam))?.chain.id
+      : undefined
 
   if (!reactorAddress) {
     return <MissingReactorAddress />
   }
 
-  return <VerifiedReactorAccess reactorAddress={reactorAddress} />
+  return (
+    <VerifiedReactorAccess
+      reactorAddress={reactorAddress}
+      linkedChainId={linkedChainId}
+    />
+  )
 }
 
-function VerifiedReactorAccess({ reactorAddress }: { reactorAddress: string }) {
+function VerifiedReactorAccess({
+  reactorAddress,
+  linkedChainId,
+}: {
+  reactorAddress: string
+  linkedChainId?: number
+}) {
   const chainId = useChainId()
+  const { status } = useAccount()
+  const {
+    switchChain,
+    isPending: isSwitching,
+    isError: switchFailed,
+  } = useSwitchChain()
+  const linkedNetwork = getGluonNetwork(linkedChainId)
+  const isOnLinkedNetwork = !linkedNetwork || linkedNetwork.chain.id === chainId
+  const isDisconnected = status === "disconnected"
+
+  useEffect(() => {
+    // Without a wallet, the app's network can follow the link directly.
+    // A connected wallet only switches when the user asks.
+    if (!isOnLinkedNetwork && isDisconnected && linkedChainId) {
+      switchChain({ chainId: linkedChainId })
+    }
+  }, [isOnLinkedNetwork, isDisconnected, linkedChainId, switchChain])
+
   const isValidAddress = isAddress(reactorAddress)
   const network = getGluonNetwork(chainId)
   const currentFactoryAddress = StableCoinFactories[chainId]
@@ -44,8 +81,10 @@ function VerifiedReactorAccess({ reactorAddress }: { reactorAddress: string }) {
       ? network.explorerFactoryAddress
       : undefined
 
-  const readCurrent = isValidAddress && !!factoryAddress
-  const readHistorical = isValidAddress && !!historicalFactoryAddress
+  // A registry on another network cannot verify a linked reactor, so wait for the switch.
+  const readCurrent = isValidAddress && isOnLinkedNetwork && !!factoryAddress
+  const readHistorical =
+    isValidAddress && isOnLinkedNetwork && !!historicalFactoryAddress
 
   const {
     data: currentReactors,
@@ -75,6 +114,45 @@ function VerifiedReactorAccess({ reactorAddress }: { reactorAddress: string }) {
 
   if (!isValidAddress) {
     return <ReactorAccessMessage title="Invalid reactor address" />
+  }
+
+  if (!isOnLinkedNetwork) {
+    const networkName = linkedNetwork.displayName
+
+    if (!switchFailed && status !== "connected") {
+      return (
+        <ReactorAccessMessage
+          title={`Opening reactor on ${networkName}`}
+          role="status"
+        />
+      )
+    }
+
+    return (
+      <ReactorAccessMessage
+        title={`This reactor is on ${networkName}`}
+        description={`Switch to ${networkName} to verify and use it.`}
+        role="status"
+      >
+        <Button
+          type="button"
+          disabled={isSwitching}
+          onClick={() => switchChain({ chainId: linkedNetwork.chain.id })}
+        >
+          Switch to {networkName}
+        </Button>
+        {isSwitching && (
+          <p className="mt-3 text-sm text-muted-foreground">
+            Confirm the network change in your wallet.
+          </p>
+        )}
+        {switchFailed && !isSwitching && (
+          <p className="mt-3 text-sm text-destructive">
+            Could not switch network. Try again in your wallet.
+          </p>
+        )}
+      </ReactorAccessMessage>
+    )
   }
 
   if (!factoryAddress) {
@@ -124,16 +202,19 @@ function ReactorAccessMessage({
   title,
   description,
   role = "alert",
+  children,
 }: {
   title: string
   description?: string
   role?: "alert" | "status"
+  children?: ReactNode
 }) {
   return (
     <div className="flex min-h-screen items-center justify-center px-4">
       <div className="max-w-lg text-center" role={role}>
         <h2 className="mb-2 text-2xl font-semibold">{title}</h2>
         {description && <p className="text-muted-foreground">{description}</p>}
+        {children && <div className="mt-4">{children}</div>}
         <Link href="/explorer" className="mt-4 inline-block underline">
           Back to reactors
         </Link>
