@@ -4,7 +4,6 @@ import { useSimulateContract } from "wagmi"
 import { StableCoinReactorABI } from "@/utils/abi/StableCoin"
 import {
   type TokenOption,
-  trimFormattedAmount,
   formatBalance,
   pow10,
   safeParseUnits,
@@ -195,6 +194,8 @@ export function useInteractionQuote({
     }
   }, [route, useNativeBase, nativeAsset])
 
+  // Max fills in the exact balance. Trimming it to 6 decimals left dust in the
+  // wallet and turned balances below 0.000001 into 0.
   const handleMaxClick = () => {
     if (
       fromToken === "BASE" &&
@@ -202,22 +203,19 @@ export function useInteractionQuote({
       baseBalance &&
       baseDecimalsNumber !== undefined
     ) {
-      const formatted = formatUnits(baseBalance, baseDecimalsNumber)
-      setAmount(trimFormattedAmount(formatted, 6))
+      setAmount(formatUnits(baseBalance, baseDecimalsNumber))
     } else if (
       fromToken === "NEUTRON" &&
       neutronBalance &&
       neutronDecimalsNumber !== undefined
     ) {
-      const formatted = formatUnits(neutronBalance, neutronDecimalsNumber)
-      setAmount(trimFormattedAmount(formatted, 6))
+      setAmount(formatUnits(neutronBalance, neutronDecimalsNumber))
     } else if (
       fromToken === "PROTON" &&
       protonBalance &&
       protonDecimalsNumber !== undefined
     ) {
-      const formatted = formatUnits(protonBalance, protonDecimalsNumber)
-      setAmount(trimFormattedAmount(formatted, 6))
+      setAmount(formatUnits(protonBalance, protonDecimalsNumber))
     }
   }
 

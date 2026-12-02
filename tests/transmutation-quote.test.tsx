@@ -395,3 +395,30 @@ describe("contract-simulated transmutation quotes", () => {
     await waitFor(() => expect(view.result.current.toInputValue).toBe(change.route ? "0.8 N" : "0.8 P"))
   })
 })
+
+describe("Max button", () => {
+  const cases: Array<{ token: string; overrides: Partial<Input>; expected: string }> = [
+    {
+      token: "NEUTRON",
+      overrides: { route: "NEUTRON_TO_PROTON", fromToken: "NEUTRON", toToken: "PROTON", neutronBalance: 1234567890123456789n },
+      expected: "1.234567890123456789",
+    },
+    {
+      token: "PROTON",
+      overrides: { route: "PROTON_TO_NEUTRON", fromToken: "PROTON", toToken: "NEUTRON", protonBalance: 900000000000n },
+      expected: "0.0000009",
+    },
+    {
+      token: "BASE",
+      overrides: { route: "FISSION", fromToken: "BASE", toToken: "BUNDLE", baseBalance: 123456789n, baseDecimalsNumber: 8 },
+      expected: "1.23456789",
+    },
+  ]
+
+  it.each(cases)("fills the exact $token balance without trimming decimals", ({ overrides, expected }) => {
+    const props = { ...input(), amount: "", ...overrides }
+    const view = setup(props)
+    act(() => { view.result.current.handleMaxClick() })
+    expect(props.setAmount).toHaveBeenCalledWith(expected)
+  })
+})
