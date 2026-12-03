@@ -141,14 +141,14 @@ const revertReason = (error: BaseError) => {
     return reverted.reason || describeErrorName(reverted.data?.errorName)
   }
 
-  // wagmi replays a reverted receipt with eth_call. Its error only keeps the raw revert data.
+  // Receipt replay errors keep only the raw revert data.
   const withData = error.walk((cause) => {
     const data = (cause as { data?: unknown } | null)?.data
     return typeof data === "string" && data.startsWith("0x") && data.length >= 10
   }) as { data: Hex } | null
   if (!withData) return undefined
   try {
-    // viem also decodes the built in Error(string), which its types do not list.
+    // viem decodes Error(string) at runtime but does not type it.
     const { errorName, args } = decodeErrorResult({
       abi: StableCoinReactorABI,
       data: withData.data,
@@ -168,13 +168,13 @@ export const describeTransactionError = (error: unknown) => {
   if (error.walk((cause) => cause instanceof UserRejectedRequestError)) {
     return "The request was rejected in your wallet."
   }
-  // Wallets often report this as an internal error, which viem reads as a revert.
+  // Wallets often report this as an internal error that viem reads as a revert.
   if (InsufficientFundsError.nodeMessage.test(error.message)) {
     return "Not enough funds to pay for gas."
   }
   return revertReason(error) ?? error.shortMessage
 }
 
-// For a receipt already confirmed as reverted. Errors from the replay itself are not the reason.
+// Reason for a confirmed revert, ignoring errors from the replay.
 export const describeRevertedTransaction = (error: unknown) =>
   (error instanceof BaseError && revertReason(error)) || "The transaction reverted."

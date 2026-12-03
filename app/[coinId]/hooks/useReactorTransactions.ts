@@ -84,7 +84,7 @@ function useReactorReceipt({
     hash,
     chainId,
     onReplaced: ({ transactionReceipt }) => {
-      // wagmi may throw while replaying a reverted replacement. Keep its mined receipt.
+      // Keep the mined receipt in case the replacement replay throws.
       replacement.current = { hash, chainId, receipt: transactionReceipt }
     },
   })
@@ -99,12 +99,12 @@ function useReactorReceipt({
   return {
     ...result,
     receiptStatus: receipt?.status,
-    // A background refetch error does not erase the previously confirmed receipt.
+    // A later refetch error does not undo a confirmed receipt.
     isSuccess: result.isSuccess || receipt?.status === "success",
   }
 }
 
-// writeContract never throws. Wallet and receipt errors only reach the hook state.
+// writeContract never throws, so errors are read from hook state.
 function useTransactionErrorFeedback({
   action,
   publicClient,
@@ -141,7 +141,7 @@ function useTransactionErrorFeedback({
     if (!receiptError || !hash || receiptStatus === "success") return
 
     let cancelled = false
-    // A receipt error alone does not prove a revert. Only the receipt status does.
+    // Only the receipt status proves a revert.
     const status = receiptStatus
       ? Promise.resolve(receiptStatus)
       : publicClient
@@ -154,12 +154,12 @@ function useTransactionErrorFeedback({
     void status
       .then((receiptStatus) => {
         if (cancelled) return
-        // A failed receipt is refetched on window focus. Track what was done per transaction.
+        // Failed receipts refetch on focus, so handle each transaction once.
         if (handledReceipt.current.hash !== hash) handledReceipt.current = { hash }
         const handled = handledReceipt.current
 
         if (receiptStatus === "success" && !handled.refetched) {
-          // The wait failed but the receipt is fine. Refetch once so the normal success handling runs.
+          // The receipt succeeded, so refetch once to run the success handling.
           handled.refetched = true
           void refetchReceipt()
         } else if (receiptStatus === "reverted") {
@@ -168,7 +168,7 @@ function useTransactionErrorFeedback({
           toast.error(`${action} failed. ${describeRevertedTransaction(receiptError)}`)
         } else if (!handled.shown) {
           handled.shown = "unknown"
-          // Like the native flow, do not leave the same amount ready for a second submission.
+          // Clear the amount so it is not submitted twice.
           setAmount?.("")
           toast.error(
             `${action} was submitted but its final status could not be confirmed. Check your wallet or explorer before retrying.`,
