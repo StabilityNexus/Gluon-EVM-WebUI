@@ -133,9 +133,12 @@ describe("current factory explorer", () => {
 
     render(<ExplorerPage />)
 
-    expect(screen.getAllByRole("link", {
-      name: /Open reactor/i,
-    })).toHaveLength(3)
+    const links = screen.getAllByRole("link", { name: /Open reactor/i })
+    expect(links).toHaveLength(3)
+    // Each link names the network, so it opens on the reactor's own chain.
+    expect(links.map((link) => link.getAttribute("href"))).toEqual(
+      [first, shared, older].map((address) => `/c?coin=${address}&chain=11155111`),
+    )
   })
 
   it("keeps current Reactors visible if historical discovery fails", () => {

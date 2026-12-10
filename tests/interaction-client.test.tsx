@@ -55,6 +55,7 @@ vi.mock("wagmi", () => ({
     chain: mocks.connected ? { id: mocks.chainId } : undefined,
   }),
   useChainId: () => mocks.chainId,
+  useSwitchChain: () => ({ switchChain: vi.fn(), isPending: false, isError: false }),
   useBalance: () => ({
     data: { value: 5n * 10n ** 18n, decimals: 18 },
     refetch: mocks.refetch,

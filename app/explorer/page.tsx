@@ -16,6 +16,8 @@ import { StableCoinFactories } from "@/utils/addresses"
 import { GLUON_NETWORKS } from "@/utils/networks"
 
 const shortAddress = (address: string) => `${address.slice(0, 8)}…${address.slice(-6)}`
+// Links name the network so a reactor opens where it is registered.
+const reactorHref = (address: string, chainId: number) => `/c?coin=${address}&chain=${chainId}`
 
 function TokenRow({
   kind,
@@ -137,7 +139,7 @@ function SimpleReactorCard({ address, chainId }: { address: string; chainId: num
       </dl>
 
       <Button asChild variant="outline" className="mt-5 w-full justify-between">
-        <Link href={`/c?coin=${address}`}>
+        <Link href={reactorHref(address, chainId)}>
           Open reactor
           <ArrowRight aria-hidden="true" className="transition-transform duration-200 group-hover:translate-x-0.5" />
         </Link>
@@ -359,7 +361,7 @@ export default function ExplorerPage() {
               {filteredReactorAddresses.map((address) => (
                 <li key={address}>
                   <Link
-                    href={`/c?coin=${address}`}
+                    href={reactorHref(address, chainId)}
                     className="flex items-center justify-between gap-4 px-5 py-4 text-sm outline-none transition-colors duration-150 hover:bg-secondary focus-visible:bg-secondary"
                   >
                     <span className="flex items-center gap-4">
