@@ -279,6 +279,46 @@ describe("reactor creation with immutable beta settings", () => {
     log.mockRestore()
   })
 
+  it("sends one deployment when Deploy is clicked again during the allowance read", async () => {
+    const pendingAllowances: Array<(value: bigint) => void> = []
+    mocks.readContract.mockImplementation(({ functionName }: { functionName: string }) => {
+      if (functionName === "decimals") return Promise.resolve(6)
+      if (functionName === "allowance") {
+        return new Promise<bigint>((resolve) => { pendingAllowances.push(resolve) })
+      }
+      throw new Error(`Unexpected read ${functionName}`)
+    })
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 50))
+    render(<CreatePage />)
+    await fillRequiredFields()
+    const deploy = screen.getByRole("button", { name: "Deploy Reactor" })
+    fireEvent.click(deploy)
+    await waitFor(() => expect(pendingAllowances).toHaveLength(1))
+    expect(deploy).toBeEnabled()
+    fireEvent.click(deploy)
+    await settle()
+    pendingAllowances.forEach((resolve) => resolve(10n ** 30n))
+    await waitFor(() => expect(mocks.writeContractAsync).toHaveBeenCalled())
+    await settle()
+    expect(mocks.writeContractAsync).toHaveBeenCalledTimes(1)
+    expect(mocks.writeContractAsync.mock.calls[0][0].functionName).toBe("deployReactor")
+  })
+
+  it("allows a new deployment after a failed attempt", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {})
+    mocks.writeContractAsync.mockRejectedValueOnce(new Error("User rejected"))
+    render(<CreatePage />)
+    const user = await fillRequiredFields()
+    await user.click(screen.getByRole("button", { name: "Deploy Reactor" }))
+    await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith("Failed to deploy reactor"))
+    await waitFor(() => expect(screen.getByRole("button", { name: "Deploy Reactor" })).toBeEnabled())
+    await user.click(screen.getByRole("button", { name: "Deploy Reactor" }))
+    await waitFor(() => expect(mocks.writeContractAsync).toHaveBeenCalledTimes(3))
+    expect(mocks.writeContractAsync.mock.calls.map(([call]) => call.functionName))
+      .toEqual(["approve", "approve", "deployReactor"])
+    log.mockRestore()
+  })
+
   it("gives the new settings accessible names and explanations", async () => {
     render(<CreatePage />)
     expect(screen.getByLabelText("Critical Reserve Ratio (%)")).toHaveValue(103)
