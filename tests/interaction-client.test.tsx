@@ -416,6 +416,16 @@ describe("reactor interaction", () => {
     )
   })
 
+  it("blocks fission when the amount has more decimals than the reserve token", () => {
+    mocks.decimals = 6
+    mocks.allowance = 10n ** 18n
+    renderPage()
+    inputAmount("1.2345678")
+    fireEvent.click(screen.getByRole("button", { name: "Split Base" }))
+    expect(mocks.error).toHaveBeenCalledWith("Invalid base amount")
+    expect(mocks.write).not.toHaveBeenCalled()
+  })
+
   it("disables approval while a transaction is pending", () => {
     mocks.approving = true
     renderPage()
