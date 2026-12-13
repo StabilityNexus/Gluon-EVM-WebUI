@@ -47,6 +47,9 @@ export const pow10 = (decimals: number) => BigInt(10) ** BigInt(decimals)
 export const safeParseUnits = (value: string, decimals?: number) => {
   if (decimals === undefined) return null
   if (!value || Number(value) === 0) return BigInt(0)
+  // parseUnits rounds extra decimals half up; reject them instead.
+  const fraction = value.split(".")[1]?.replace(/0+$/, "") ?? ""
+  if (fraction.length > decimals) return null
   try {
     return parseUnits(value, decimals)
   } catch (error) {
