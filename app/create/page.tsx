@@ -107,6 +107,7 @@ export default function CreatePage() {
   const [isOracleChecking, setIsOracleChecking] = useState(false)
   const latestChainIdRef = useRef(chainId)
   const adapterDeploymentInProgressRef = useRef(false)
+  const reactorDeploymentInProgressRef = useRef(false)
   const preflightRequestRef = useRef(0)
   const isChainlinkSupported = CHAINLINK_SUPPORTED_CHAIN_IDS.has(chainId)
   const currentNetwork = GLUON_NETWORKS.find(({ chain }) => chain.id === chainId)
@@ -375,6 +376,17 @@ export default function CreatePage() {
   }
 
   const handleDeploy = async () => {
+    // isDeploying only turns on at the write, after the reads below.
+    if (reactorDeploymentInProgressRef.current) return
+    reactorDeploymentInProgressRef.current = true
+    try {
+      await runDeploy()
+    } finally {
+      reactorDeploymentInProgressRef.current = false
+    }
+  }
+
+  const runDeploy = async () => {
     if (!isConnected) {
       toast.error("Please connect your wallet first")
       return
