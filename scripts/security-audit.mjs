@@ -43,9 +43,8 @@ if (audit) {
     next: "critical",
     postcss: "high",
     ws: "high",
-    // Unresolved transitive WalletConnect findings tracked in issue #75:
-    // https://github.com/StabilityNexus/Gluon-EVM-WebUI/issues/75
-    // These exceptions do NOT remediate the vulnerabilities.
+    // Unresolved. Not bundled: the wagmi config has no WalletConnect connector.
+    // Remove before adding a WalletConnect connector, or once npm audit clears them.
     "@walletconnect/utils": "high",
     "decode-uri-component": "high",
     "query-string": "high",
