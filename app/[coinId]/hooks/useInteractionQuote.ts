@@ -200,19 +200,19 @@ export function useInteractionQuote({
     if (
       fromToken === "BASE" &&
       !useNativeBase &&
-      baseBalance &&
+      baseBalance !== undefined &&
       baseDecimalsNumber !== undefined
     ) {
       setAmount(formatUnits(baseBalance, baseDecimalsNumber))
     } else if (
       fromToken === "NEUTRON" &&
-      neutronBalance &&
+      neutronBalance !== undefined &&
       neutronDecimalsNumber !== undefined
     ) {
       setAmount(formatUnits(neutronBalance, neutronDecimalsNumber))
     } else if (
       fromToken === "PROTON" &&
-      protonBalance &&
+      protonBalance !== undefined &&
       protonDecimalsNumber !== undefined
     ) {
       setAmount(formatUnits(protonBalance, protonDecimalsNumber))
