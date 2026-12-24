@@ -514,11 +514,11 @@ describe("reactor interaction", () => {
     }
   })
 
-  it("preserves Max rounding and recipient validation", () => {
+  it("fills the exact balance on Max and keeps recipient validation", () => {
     mocks.allowance = 100n * 10n ** 18n
     renderPage()
     fireEvent.click(screen.getByRole("button", { name: "Max" }))
-    expect(screen.getByRole("spinbutton")).toHaveValue(12.123456)
+    expect(screen.getByRole("spinbutton")).toHaveValue(12.123456789)
     setRecipient("invalid")
     fireEvent.click(screen.getByRole("button", { name: "Split Base" }))
     expect(mocks.error).toHaveBeenCalledWith("Enter a valid recipient address")
