@@ -413,6 +413,21 @@ describe("Max button", () => {
       overrides: { route: "FISSION", fromToken: "BASE", toToken: "BUNDLE", baseBalance: 123456789n, baseDecimalsNumber: 8 },
       expected: "1.23456789",
     },
+    {
+      token: "BASE",
+      overrides: { route: "FISSION", fromToken: "BASE", toToken: "BUNDLE", baseBalance: 0n, baseDecimalsNumber: 8 },
+      expected: "0",
+    },
+    {
+      token: "NEUTRON",
+      overrides: { route: "NEUTRON_TO_PROTON", fromToken: "NEUTRON", toToken: "PROTON", neutronBalance: 0n },
+      expected: "0",
+    },
+    {
+      token: "PROTON",
+      overrides: { route: "PROTON_TO_NEUTRON", fromToken: "PROTON", toToken: "NEUTRON", protonBalance: 0n },
+      expected: "0",
+    },
   ]
 
   it.each(cases)("fills the exact $token balance without trimming decimals", ({ overrides, expected }) => {
