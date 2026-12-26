@@ -13,6 +13,11 @@ import {
   mulDivUp,
   formatTokenValue,
   formatWad,
+  SLIPPAGE_BPS_DENOMINATOR,
+  MIN_SLIPPAGE_BPS,
+  MAX_SLIPPAGE_BPS,
+  formatSlippageBps,
+  formatPercentFromWad,
 } from "../interactionUtils"
 import type { InteractionContext } from "./interactionTypes"
 import type { InteractionForm } from "./useInteractionForm"
@@ -30,6 +35,7 @@ type InteractionQuoteInput = Pick<
   | "amount"
   | "setAmount"
   | "useNativeBase"
+  | "slippageBps"
   | "route"
   | "baseToken"
   | "baseDecimalsNumber"
@@ -72,6 +78,7 @@ export function useInteractionQuote({
   amount,
   setAmount,
   useNativeBase,
+  slippageBps,
   route,
   baseToken,
   baseDecimalsNumber,
@@ -284,6 +291,7 @@ export function useInteractionQuote({
     protonDecimalsNumber,
   ])
   const simulationResult = transmutationSimulation.data?.result[0]
+  const simulationFeeWad = transmutationSimulation.data?.result[1]
   const simulationUpdatedAt = transmutationSimulation.dataUpdatedAt
   const simulationIsFetching = transmutationSimulation.isFetching
   const simulationIsError = transmutationSimulation.isError
@@ -294,6 +302,7 @@ export function useInteractionQuote({
     updatedAt: number
     sawFetch: boolean
     value?: bigint
+    feeWad?: bigint
   }>({
     context: quoteContext,
     baselineUpdatedAt: 0,
@@ -325,6 +334,7 @@ export function useInteractionQuote({
               ),
               sawFetch: false,
               value: undefined,
+              feeWad: undefined,
             }
           : previous,
       )
@@ -357,6 +367,7 @@ export function useInteractionQuote({
         updatedAt: simulationUpdatedAt,
         sawFetch: false,
         value: simulationResult,
+        feeWad: simulationFeeWad,
       }
     })
   }, [
@@ -365,6 +376,7 @@ export function useInteractionQuote({
     simulationIsError,
     simulationIsFetching,
     simulationResult,
+    simulationFeeWad,
     simulationUpdatedAt,
   ])
 
@@ -375,6 +387,30 @@ export function useInteractionQuote({
     quoteDisplay.context === quoteContext
       ? quoteDisplay.value
       : undefined
+  const displayedTransmutationFeeWad =
+    canSimulateTransmutation &&
+    !simulationIsError &&
+    quoteDisplay.context === quoteContext
+      ? quoteDisplay.feeWad
+      : undefined
+  const toMinimumOutput = (output: bigint | undefined) => {
+    if (output === undefined || output <= 0n) return undefined
+    if (
+      slippageBps === null ||
+      slippageBps < MIN_SLIPPAGE_BPS ||
+      slippageBps > MAX_SLIPPAGE_BPS
+    ) {
+      return undefined
+    }
+    const minOutput = mulDiv(
+      output,
+      SLIPPAGE_BPS_DENOMINATOR - slippageBps,
+      SLIPPAGE_BPS_DENOMINATOR,
+    )
+    return minOutput > 0n ? minOutput : 1n
+  }
+  const minimumOutput = toMinimumOutput(transmutationOutput)
+  const displayedMinimumOutput = toMinimumOutput(displayedTransmutationOutput)
 
   const isFissionRoute = route === "FISSION"
   const isFusionRoute = route === "FUSION"
@@ -822,9 +858,17 @@ export function useInteractionQuote({
       ? neutronDecimalsNumber
       : protonDecimalsNumber
   const minimumOutputText =
-    displayedTransmutationOutput !== undefined && displayedTransmutationOutput > 0n && outputDecimals !== undefined
-    ? `Minimum received: ${formatUnits(displayedTransmutationOutput, outputDecimals)} ${toLabel}. The transaction reverts if output falls below this amount.`
-    : ""
+    displayedMinimumOutput !== undefined &&
+    slippageBps !== null &&
+    outputDecimals !== undefined
+      ? `Minimum received: ${formatUnits(displayedMinimumOutput, outputDecimals)} ${toLabel} (${formatSlippageBps(slippageBps)} slippage). The transaction reverts if output falls below this amount.`
+      : ""
+  const transmutationFeeText =
+    displayedTransmutationOutput !== undefined &&
+    displayedTransmutationOutput > 0n &&
+    displayedTransmutationFeeWad !== undefined
+      ? `Transmutation fee: ${formatPercentFromWad(displayedTransmutationFeeWad)}`
+      : ""
 
   const fromInputReadOnly = isFusionRoute
   const fromInputType = isFusionRoute ? "text" : "number"
@@ -883,7 +927,10 @@ export function useInteractionQuote({
   return {
     displayFusionBreakdown,
     transmutationOutput,
+    minimumOutput,
     minimumOutputText,
+    transmutationFeeText,
+    isTransmutationRoute,
     toLabel,
     disabledTokens,
     fromBalanceDisplay,

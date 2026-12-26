@@ -22,7 +22,7 @@ function input(route: "PROTON_TO_NEUTRON" | "NEUTRON_TO_PROTON" = "NEUTRON_TO_PR
     reactorAddress: reactor, address: wallet, chainId: sepolia.id, recipient,
     route, fromToken: route === "PROTON_TO_NEUTRON" ? "PROTON" : "NEUTRON",
     toToken: route === "PROTON_TO_NEUTRON" ? "NEUTRON" : "PROTON",
-    amount: "1", setAmount: vi.fn(), useNativeBase: false,
+    amount: "1", setAmount: vi.fn(), useNativeBase: false, slippageBps: 50n,
     baseToken: reactor, neutronToken: wallet, protonToken: recipient,
     baseDecimalsNumber: 18, neutronDecimalsNumber: 18, protonDecimalsNumber: 18,
     nativeAsset: undefined, nativeBalance: undefined, fissionFee: 0n, fusionFee: 0n, devFee: 0n,
@@ -164,7 +164,7 @@ describe("contract-simulated transmutation quotes", () => {
     const view = setup(input(route))
     await waitFor(() => expect(view.result.current.toInputValue).toBe(expected))
     expect(view.result.current.transmutationOutput).toBe(9n * WAD / 10n)
-    expect(view.result.current.minimumOutputText).toContain("Minimum received: 0.9")
+    expect(view.result.current.minimumOutputText).toContain("Minimum received: 0.8955")
     const call = view.request.mock.calls.find(([request]) => request.method === "eth_call")![0]
     const tx = call.params![0] as Call
     expect(tx.from.toLowerCase()).toBe(wallet)
@@ -174,21 +174,36 @@ describe("contract-simulated transmutation quotes", () => {
     })
   })
 
+  it("reports the contract fee and scales the minimum output by slippage", async () => {
+    const view = setup(
+      { ...input(), slippageBps: 100n },
+      (call) => encodedResult(call, WAD, WAD / 50n),
+    )
+    await waitFor(() => expect(view.result.current.toInputValue).toBe("1 P"))
+    expect(view.result.current.transmutationFeeText).toBe(
+      "Transmutation fee: 2.0%",
+    )
+    expect(view.result.current.minimumOutput).toBe(99n * 10n ** 16n)
+    expect(view.result.current.minimumOutputText).toContain(
+      "Minimum received: 0.99 P (1% slippage).",
+    )
+  })
+
   it.each([
-    ["NEUTRON_TO_PROTON", 20485501923821n, "0.000020485501923821 P"],
-    ["PROTON_TO_NEUTRON", 20485501923821n, "0.000020485501923821 N"],
-    ["NEUTRON_TO_PROTON", 1n, "0.000000000000000001 P"],
-    ["PROTON_TO_NEUTRON", 1n, "0.000000000000000001 N"],
+    ["NEUTRON_TO_PROTON", 20485501923821n, "0.000020485501923821 P", "0.000020383074414201 P"],
+    ["PROTON_TO_NEUTRON", 20485501923821n, "0.000020485501923821 N", "0.000020383074414201 N"],
+    ["NEUTRON_TO_PROTON", 1n, "0.000000000000000001 P", "0.000000000000000001 P"],
+    ["PROTON_TO_NEUTRON", 1n, "0.000000000000000001 N", "0.000000000000000001 N"],
   ] as const)(
     "%s displays a small positive quote without truncating it to zero: %s",
-    async (route, output, expected) => {
+    async (route, output, expectedOutput, expectedMinimum) => {
       const view = setup(input(route), (call) => encodedResult(call, output))
       await waitFor(() =>
-        expect(view.result.current.toInputValue).toBe(expected),
+        expect(view.result.current.toInputValue).toBe(expectedOutput),
       )
       expect(view.result.current.transmutationOutput).toBe(output)
       expect(view.result.current.minimumOutputText).toContain(
-        `Minimum received: ${expected}.`,
+        `Minimum received: ${expectedMinimum} (`,
       )
     },
   )
@@ -326,13 +341,15 @@ describe("contract-simulated transmutation quotes", () => {
     const refresh = view.client.refetchQueries({ queryKey: ["simulateContract"] })
     await waitFor(() => expect(resolveRefresh).toBeDefined())
     await waitFor(() => expect(view.result.current.transmutationOutput).toBeUndefined())
+    expect(view.result.current.minimumOutput).toBeUndefined()
 
     expect(view.result.current.toInputValue).toBe("0.9 P")
-    expect(view.result.current.minimumOutputText).toContain("Minimum received: 0.9 P")
+    expect(view.result.current.minimumOutputText).toContain("Minimum received: 0.8955 P")
 
     await act(async () => { resolveRefresh!(); await refresh })
     await waitFor(() => expect(view.result.current.toInputValue).toBe("0.8 P"))
     expect(view.result.current.transmutationOutput).toBe(8n * WAD / 10n)
+    expect(view.result.current.minimumOutput).toBe(796000000000000000n)
   })
 
   it.each(["execution reverted", "RPC unavailable"])("clears a prior quote on %s instead of falling back to gross output", async (message) => {

@@ -26,11 +26,14 @@ const mocks = vi.hoisted(() => ({
   fee: 10n ** 16n,
   devFee: 0n as bigint | undefined,
   quoteOutput: 900000000000000123n as bigint | undefined,
+  quoteFee: 10n ** 17n as bigint | undefined,
   quoteFetching: false,
   quoteError: false,
   quoteUpdatedAt: 0,
   approving: false,
   receiptSuccess: false,
+  receiptReverted: false,
+  receiptError: false,
   refetch: vi.fn(),
   refetchPricing: vi.fn(),
   write: vi.fn(),
@@ -125,7 +128,7 @@ vi.mock("wagmi", () => ({
     }
   },
   useSimulateContract: () => ({
-    data: mocks.quoteOutput === undefined ? undefined : { result: [mocks.quoteOutput, 0n] },
+    data: mocks.quoteOutput === undefined ? undefined : { result: [mocks.quoteOutput, mocks.quoteFee] },
     isFetching: mocks.quoteFetching,
     isError: mocks.quoteError,
     dataUpdatedAt: mocks.quoteUpdatedAt,
@@ -141,8 +144,14 @@ vi.mock("wagmi", () => ({
     readContract: mocks.read,
   }),
   useWaitForTransactionReceipt: () => ({
+    data: mocks.receiptReverted
+      ? { status: "reverted" }
+      : mocks.receiptSuccess
+        ? { status: "success" }
+        : undefined,
     isLoading: false,
     isSuccess: mocks.receiptSuccess,
+    isError: mocks.receiptError,
   }),
 }))
 
@@ -241,11 +250,14 @@ beforeEach(() => {
   mocks.fee = 10n ** 16n
   mocks.devFee = 0n
   mocks.quoteOutput = 900000000000000123n
+  mocks.quoteFee = 10n ** 17n
   mocks.quoteFetching = false
   mocks.quoteError = false
   mocks.quoteUpdatedAt = 0
   mocks.approving = false
   mocks.receiptSuccess = false
+  mocks.receiptReverted = false
+  mocks.receiptError = false
   mocks.write.mockReset()
   mocks.writeNative.mockReset().mockResolvedValue("0xabc")
   mocks.send.mockReset().mockResolvedValue("0xdef")
@@ -480,16 +492,22 @@ describe("reactor interaction", () => {
 
       await waitFor(() => {
         expect(
-          screen.getByText(/Minimum received: 0.900000000000000123/),
+          screen.getByText(/Minimum received: 0.895500000000000122/),
+        ).toBeInTheDocument()
+        expect(
+          screen.getByText("Transmutation fee: 10.0%"),
         ).toBeInTheDocument()
       })
+      expect(
+        screen.getByLabelText("Slippage tolerance (%)"),
+      ).toHaveValue("0.5")
       fireEvent.click(screen.getByRole("button", { name: label }))
       expect(mocks.write).toHaveBeenCalledWith(
         expect.objectContaining({
           functionName,
           account: mocks.wallet,
           chainId: mocks.chainId,
-          args: [2n * 10n ** 18n, mocks.quoteOutput, mocks.wallet],
+          args: [2n * 10n ** 18n, 895500000000000122n, mocks.wallet],
         }),
       )
     },
@@ -513,6 +531,83 @@ describe("reactor interaction", () => {
       expect(mocks.error).toHaveBeenLastCalledWith("Output quote unavailable. Check the amount, balance and reactor status, then try again.")
     }
   })
+
+  it("adjusts the minimum output from the configured slippage tolerance", async () => {
+    const view = renderPage()
+    chooseFrom("PROTON")
+    mocks.quoteFetching = true
+    inputAmount("2")
+    mocks.quoteUpdatedAt = 1
+    mocks.quoteFetching = false
+    view.rerender(<InteractionClient coinId={mocks.reactor} />)
+    await waitFor(() =>
+      expect(screen.getByText(/Minimum received:/)).toBeInTheDocument(),
+    )
+
+    fireEvent.change(screen.getByLabelText("Slippage tolerance (%)"), {
+      target: { value: "1" },
+    })
+
+    expect(
+      screen.getByText(/Minimum received: 0.891000000000000121/),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/1% slippage/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Transmutation β⁺" }))
+    expect(mocks.write).toHaveBeenCalledWith(
+      expect.objectContaining({
+        functionName: "transmuteProtonToNeutron",
+        args: [2n * 10n ** 18n, 891000000000000121n, mocks.wallet],
+      }),
+    )
+  })
+
+  it("blocks transmutation with an invalid slippage tolerance", () => {
+    renderPage()
+    chooseFrom("PROTON")
+    inputAmount("2")
+    fireEvent.change(screen.getByLabelText("Slippage tolerance (%)"), {
+      target: { value: "0" },
+    })
+
+    expect(
+      screen.getByText("Enter a slippage tolerance between 0.01% and 50%."),
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Transmutation β⁺" }))
+    expect(mocks.write).not.toHaveBeenCalled()
+    expect(mocks.error).toHaveBeenCalledWith(
+      "Enter a slippage tolerance between 0.01% and 50%.",
+    )
+  })
+
+  it.each([
+    ["reverted receipt", { receiptReverted: true }],
+    ["receipt error", { receiptError: true }],
+  ] as const)(
+    "shows quote-change guidance on a %s",
+    async (_name, change) => {
+      const view = renderPage()
+      chooseFrom("NEUTRON")
+      mocks.quoteFetching = true
+      inputAmount("2")
+      mocks.quoteUpdatedAt = 1
+      mocks.quoteFetching = false
+      view.rerender(<InteractionClient coinId={mocks.reactor} />)
+      await waitFor(() =>
+        expect(screen.getByText(/Minimum received:/)).toBeInTheDocument(),
+      )
+
+      fireEvent.click(screen.getByRole("button", { name: "Transmutation β⁻" }))
+      Object.assign(mocks, change)
+      view.rerender(<InteractionClient coinId={mocks.reactor} />)
+
+      await waitFor(() =>
+        expect(mocks.error).toHaveBeenCalledWith(
+          "Transmutation failed. The quote may have changed; review the updated quote and try again.",
+        ),
+      )
+      expect(mocks.success).not.toHaveBeenCalled()
+    },
+  )
 
   it("preserves Max rounding and recipient validation", () => {
     mocks.allowance = 100n * 10n ** 18n
