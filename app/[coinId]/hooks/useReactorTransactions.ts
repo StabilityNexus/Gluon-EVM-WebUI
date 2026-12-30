@@ -172,7 +172,6 @@ export function useReactorTransactions({
     data: protonToNeutronReceipt,
     isLoading: isProtonToNeutronTx,
     isSuccess: isProtonToNeutronSuccess,
-    isError: isProtonToNeutronError,
   } = useWaitForTransactionReceipt({
     hash: protonToNeutronHash,
   })
@@ -180,7 +179,6 @@ export function useReactorTransactions({
     data: neutronToProtonReceipt,
     isLoading: isNeutronToProtonTx,
     isSuccess: isNeutronToProtonSuccess,
-    isError: isNeutronToProtonError,
   } = useWaitForTransactionReceipt({
     hash: neutronToProtonHash,
   })
@@ -272,22 +270,12 @@ export function useReactorTransactions({
   }, [neutronToProtonConfirmed])
 
   useEffect(() => {
-    if (
-      isProtonToNeutronError ||
-      isNeutronToProtonError ||
-      protonToNeutronReverted ||
-      neutronToProtonReverted
-    ) {
+    if (protonToNeutronReverted || neutronToProtonReverted) {
       toast.error(
         "Transmutation failed. The quote may have changed; review the updated quote and try again.",
       )
     }
-  }, [
-    isProtonToNeutronError,
-    isNeutronToProtonError,
-    protonToNeutronReverted,
-    neutronToProtonReverted,
-  ])
+  }, [protonToNeutronReverted, neutronToProtonReverted])
 
   const parsedAmountForApproval = useMemo(() => {
     if (baseDecimalsNumber === undefined) return null

@@ -579,35 +579,37 @@ describe("reactor interaction", () => {
     )
   })
 
-  it.each([
-    ["reverted receipt", { receiptReverted: true }],
-    ["receipt error", { receiptError: true }],
-  ] as const)(
-    "shows quote-change guidance on a %s",
-    async (_name, change) => {
-      const view = renderPage()
-      chooseFrom("NEUTRON")
-      mocks.quoteFetching = true
-      inputAmount("2")
-      mocks.quoteUpdatedAt = 1
-      mocks.quoteFetching = false
-      view.rerender(<InteractionClient coinId={mocks.reactor} />)
-      await waitFor(() =>
-        expect(screen.getByText(/Minimum received:/)).toBeInTheDocument(),
-      )
+  it("shows quote-change guidance only on a confirmed reverted receipt", async () => {
+    const view = renderPage()
+    chooseFrom("NEUTRON")
+    mocks.quoteFetching = true
+    inputAmount("2")
+    mocks.quoteUpdatedAt = 1
+    mocks.quoteFetching = false
+    view.rerender(<InteractionClient coinId={mocks.reactor} />)
+    await waitFor(() =>
+      expect(screen.getByText(/Minimum received:/)).toBeInTheDocument(),
+    )
 
-      fireEvent.click(screen.getByRole("button", { name: "Transmutation β⁻" }))
-      Object.assign(mocks, change)
+    fireEvent.click(screen.getByRole("button", { name: "Transmutation β⁻" }))
+    mocks.receiptError = true
+    await act(async () => {
       view.rerender(<InteractionClient coinId={mocks.reactor} />)
+    })
+    expect(mocks.error).not.toHaveBeenCalledWith(
+      "Transmutation failed. The quote may have changed; review the updated quote and try again.",
+    )
 
-      await waitFor(() =>
-        expect(mocks.error).toHaveBeenCalledWith(
-          "Transmutation failed. The quote may have changed; review the updated quote and try again.",
-        ),
-      )
-      expect(mocks.success).not.toHaveBeenCalled()
-    },
-  )
+    mocks.receiptError = false
+    mocks.receiptReverted = true
+    view.rerender(<InteractionClient coinId={mocks.reactor} />)
+    await waitFor(() =>
+      expect(mocks.error).toHaveBeenCalledWith(
+        "Transmutation failed. The quote may have changed; review the updated quote and try again.",
+      ),
+    )
+    expect(mocks.success).not.toHaveBeenCalled()
+  })
 
   it("preserves Max rounding and recipient validation", () => {
     mocks.allowance = 100n * 10n ** 18n
