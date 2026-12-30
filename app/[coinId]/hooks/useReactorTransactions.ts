@@ -27,7 +27,8 @@ import type { InteractionQuote } from "./useInteractionQuote"
 
 type ReactorTransactionsInput = Pick<
   InteractionContext & InteractionForm & ReactorContracts & ReactorPricing & InteractionQuote,
-  | "transmutationOutput"
+  | "minimumOutput"
+  | "slippageError"
   | "displayFusionBreakdown"
   | "neutronBalance"
   | "protonBalance"
@@ -70,7 +71,8 @@ type ReactorTransactionsInput = Pick<
 >
 
 export function useReactorTransactions({
-  transmutationOutput,
+  minimumOutput,
+  slippageError,
   displayFusionBreakdown,
   neutronBalance,
   protonBalance,
@@ -167,25 +169,34 @@ export function useReactorTransactions({
       hash: fusionHash,
     })
   const {
+    data: protonToNeutronReceipt,
     isLoading: isProtonToNeutronTx,
     isSuccess: isProtonToNeutronSuccess,
   } = useWaitForTransactionReceipt({
     hash: protonToNeutronHash,
   })
   const {
+    data: neutronToProtonReceipt,
     isLoading: isNeutronToProtonTx,
     isSuccess: isNeutronToProtonSuccess,
   } = useWaitForTransactionReceipt({
     hash: neutronToProtonHash,
   })
 
+  const protonToNeutronReverted = protonToNeutronReceipt?.status === "reverted"
+  const neutronToProtonReverted = neutronToProtonReceipt?.status === "reverted"
+  const protonToNeutronConfirmed =
+    isProtonToNeutronSuccess && !protonToNeutronReverted
+  const neutronToProtonConfirmed =
+    isNeutronToProtonSuccess && !neutronToProtonReverted
+
   useEffect(() => {
     if (
       isApproveSuccess ||
       isFissionSuccess ||
       isFusionSuccess ||
-      isProtonToNeutronSuccess ||
-      isNeutronToProtonSuccess
+      protonToNeutronConfirmed ||
+      neutronToProtonConfirmed
     ) {
       void refetchBaseBalance()
       void refetchNeutronBalance()
@@ -208,8 +219,8 @@ export function useReactorTransactions({
       if (
         isFissionSuccess ||
         isFusionSuccess ||
-        isProtonToNeutronSuccess ||
-        isNeutronToProtonSuccess
+        protonToNeutronConfirmed ||
+        neutronToProtonConfirmed
       ) {
         setAmount("")
       }
@@ -218,8 +229,8 @@ export function useReactorTransactions({
     isApproveSuccess,
     isFissionSuccess,
     isFusionSuccess,
-    isProtonToNeutronSuccess,
-    isNeutronToProtonSuccess,
+    protonToNeutronConfirmed,
+    neutronToProtonConfirmed,
     refetchBaseBalance,
     refetchNeutronBalance,
     refetchProtonBalance,
@@ -249,14 +260,22 @@ export function useReactorTransactions({
   }, [isFusionSuccess])
 
   useEffect(() => {
-    if (isProtonToNeutronSuccess)
+    if (protonToNeutronConfirmed)
       toast.success("Proton successfully transmuted to neutron")
-  }, [isProtonToNeutronSuccess])
+  }, [protonToNeutronConfirmed])
 
   useEffect(() => {
-    if (isNeutronToProtonSuccess)
+    if (neutronToProtonConfirmed)
       toast.success("Neutron successfully transmuted to proton")
-  }, [isNeutronToProtonSuccess])
+  }, [neutronToProtonConfirmed])
+
+  useEffect(() => {
+    if (protonToNeutronReverted || neutronToProtonReverted) {
+      toast.error(
+        "Transmutation failed. The quote may have changed; review the updated quote and try again.",
+      )
+    }
+  }, [protonToNeutronReverted, neutronToProtonReverted])
 
   const parsedAmountForApproval = useMemo(() => {
     if (baseDecimalsNumber === undefined) return null
@@ -384,14 +403,19 @@ export function useReactorTransactions({
       return
     }
 
-    const minimumOutput = transmutationOutput ?? 0n
-    if (
-      (route === "PROTON_TO_NEUTRON" || route === "NEUTRON_TO_PROTON") &&
-      minimumOutput <= 0n
-    ) {
-      toast.error("Output quote unavailable. Check the amount, balance and reactor status, then try again.")
-      return
+    if (route === "PROTON_TO_NEUTRON" || route === "NEUTRON_TO_PROTON") {
+      if (slippageError) {
+        toast.error(slippageError)
+        return
+      }
+
+      if (minimumOutput === undefined || minimumOutput <= 0n) {
+        toast.error("Output quote unavailable. Check the amount, balance and reactor status, then try again.")
+        return
+      }
     }
+
+    const minOut = minimumOutput ?? 0n
 
     try {
       switch (route) {
@@ -724,7 +748,7 @@ export function useReactorTransactions({
             functionName: "transmuteProtonToNeutron",
             account: address,
             chainId,
-            args: [parsed, minimumOutput, recipient as `0x${string}`],
+            args: [parsed, minOut, recipient as `0x${string}`],
           })
           break
         }
@@ -746,7 +770,7 @@ export function useReactorTransactions({
             functionName: "transmuteNeutronToProton",
             account: address,
             chainId,
-            args: [parsed, minimumOutput, recipient as `0x${string}`],
+            args: [parsed, minOut, recipient as `0x${string}`],
           })
           break
         }

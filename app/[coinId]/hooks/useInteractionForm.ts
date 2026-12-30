@@ -4,6 +4,7 @@ import {
   type SwapRoute,
   allowedTargets,
   routeMap,
+  parseSlippageBps,
 } from "../interactionUtils"
 import type { InteractionContext } from "./interactionTypes"
 
@@ -15,7 +16,16 @@ export function useInteractionForm({ address }: InteractionFormInput) {
   const [amount, setAmount] = useState("")
   const [useNativeBase, setUseNativeBase] = useState(false)
   const [recipient, setRecipient] = useState("")
+  const [slippagePercent, setSlippagePercent] = useState("0.5")
   const recipientEdited = useRef(false)
+  const slippageBps = useMemo(
+    () => parseSlippageBps(slippagePercent),
+    [slippagePercent],
+  )
+  const slippageError =
+    slippageBps === null
+      ? "Enter a slippage tolerance between 0.01% and 50%."
+      : ""
 
   useEffect(() => {
     if (address && !recipientEdited.current) {
@@ -51,6 +61,10 @@ export function useInteractionForm({ address }: InteractionFormInput) {
     setUseNativeBase,
     recipient,
     setRecipient: updateRecipient,
+    slippagePercent,
+    setSlippagePercent,
+    slippageBps,
+    slippageError,
     route,
   }
 }

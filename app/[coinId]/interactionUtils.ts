@@ -65,6 +65,24 @@ export const WAD = 10n ** 18n
 
 export const PEGGED_ASSET_WAD = 10n ** 18n
 
+export const SLIPPAGE_BPS_DENOMINATOR = 10_000n
+export const MIN_SLIPPAGE_BPS = 1n
+export const MAX_SLIPPAGE_BPS = 5000n
+
+export const parseSlippageBps = (value: string) => {
+  const trimmed = value.trim()
+  if (!/^(?:\d+|\d*\.\d{1,2})$/.test(trimmed)) return null
+  const [whole = "", fraction = ""] = trimmed.split(".")
+  const bps = BigInt(whole || "0") * 100n + BigInt((fraction + "00").slice(0, 2))
+  return bps >= MIN_SLIPPAGE_BPS && bps <= MAX_SLIPPAGE_BPS ? bps : null
+}
+
+export const formatSlippageBps = (bps: bigint) => {
+  const whole = bps / 100n
+  const fraction = (bps % 100n).toString().padStart(2, "0").replace(/0+$/, "")
+  return fraction ? `${whole}.${fraction}%` : `${whole}%`
+}
+
 export const NATIVE_FLOW_CONTEXT_CHANGED = "NATIVE_FLOW_CONTEXT_CHANGED"
 
 export const mulDiv = (a: bigint, b: bigint, denominator: bigint) => {
