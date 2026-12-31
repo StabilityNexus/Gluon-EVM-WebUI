@@ -5,7 +5,13 @@ import {
   useWriteContract,
   useWaitForTransactionReceipt,
 } from "wagmi"
-import { parseUnits, isAddress } from "viem"
+import {
+  parseUnits,
+  isAddress,
+  type Hex,
+  type ReplacementReason,
+  type TransactionReceipt,
+} from "viem"
 import {
   StableCoinReactorABI,
   WrappedNativeABI,
@@ -18,6 +24,11 @@ import {
   WAD,
   NATIVE_FLOW_CONTEXT_CHANGED,
   mulDiv,
+  describeRevertedTransaction,
+  describeTransactionError,
+  transactionOutcome,
+  TX_CANCELLED,
+  TX_REPLACED,
 } from "../interactionUtils"
 import type { InteractionContext } from "./interactionTypes"
 import type { InteractionForm } from "./useInteractionForm"
@@ -68,6 +79,144 @@ type ReactorTransactionsInput = Pick<
   | "baseSymbolText"
   | "reactorAddress"
 >
+
+function useReactorReceipt({
+  hash,
+  chainId,
+}: { hash: Hex | undefined; chainId: number }) {
+  // A ref, so the render that gets the receipt also sees the reason.
+  const replacement = useRef<{
+    hash: Hex | undefined
+    chainId: number
+    reason: ReplacementReason
+    receipt: Pick<TransactionReceipt, "status" | "transactionHash">
+  }>()
+  const result = useWaitForTransactionReceipt({
+    hash,
+    chainId,
+    onReplaced: ({ reason, transactionReceipt }) => {
+      // Keep the mined receipt and reason in case the replacement replay throws.
+      replacement.current = { hash, chainId, reason, receipt: transactionReceipt }
+    },
+  })
+  const replaced =
+    replacement.current?.hash === hash && replacement.current?.chainId === chainId
+      ? replacement.current
+      : undefined
+  const receipt = result.data ?? replaced?.receipt
+  const outcome = transactionOutcome(receipt?.status, replaced?.reason)
+  const replacedBy = outcome === "cancelled" || outcome === "replaced" ? outcome : undefined
+
+  return {
+    ...result,
+    // Retries keep loading after a replacement, but a failed try already has the outcome.
+    isLoading: result.isLoading && !(replaced && result.failureReason),
+    error: result.error ?? (replaced ? result.failureReason : null),
+    receiptStatus: receipt?.status,
+    replacedBy,
+    // A later refetch error does not undo a confirmed receipt.
+    isSuccess: !replacedBy && (result.isSuccess || receipt?.status === "success"),
+  }
+}
+
+// writeContract never throws, so errors are read from hook state.
+function useTransactionErrorFeedback({
+  action,
+  publicClient,
+  hash,
+  writeError,
+  receiptError,
+  receiptStatus,
+  replacedBy,
+  refetchReceipt,
+  setAmount,
+}: {
+  action: string
+  publicClient: ReturnType<typeof usePublicClient>
+  hash: `0x${string}` | undefined
+  writeError: Error | null
+  receiptError: Error | null
+  receiptStatus: TransactionReceipt["status"] | undefined
+  replacedBy: "cancelled" | "replaced" | undefined
+  refetchReceipt: () => unknown
+  setAmount?: (amount: string) => void
+}) {
+  const handledReceipt = useRef<{
+    hash?: `0x${string}`
+    refetched?: boolean
+    shown?: "reverted" | "unknown"
+  }>({})
+  const [settledReceiptError, setSettledReceiptError] = useState<Error | null>(null)
+
+  useEffect(() => {
+    if (writeError) {
+      toast.error(`${action} failed. ${describeTransactionError(writeError)}`)
+    }
+  }, [action, writeError])
+
+  useEffect(() => {
+    if (!replacedBy || !hash) return
+    if (replacedBy === "cancelled") {
+      toast.error(`${action} did not complete. ${TX_CANCELLED}`)
+      return
+    }
+    // The other transaction may have used the amount, so clear it.
+    setAmount?.("")
+    toast.error(`${action} did not complete. ${TX_REPLACED}`)
+  }, [action, hash, replacedBy, setAmount])
+
+  useEffect(() => {
+    if (!receiptError || !hash || receiptStatus === "success" || replacedBy) return
+
+    let cancelled = false
+    // Only the receipt status proves a revert.
+    const status = receiptStatus
+      ? Promise.resolve(receiptStatus)
+      : publicClient
+        ? publicClient.getTransactionReceipt({ hash }).then(
+            (receipt) => receipt.status,
+            () => undefined,
+          )
+        : Promise.resolve(undefined)
+
+    void status
+      .then((receiptStatus) => {
+        if (cancelled) return
+        // Failed receipts refetch on focus, so handle each transaction once.
+        if (handledReceipt.current.hash !== hash) handledReceipt.current = { hash }
+        const handled = handledReceipt.current
+
+        if (receiptStatus === "success" && !handled.refetched) {
+          // The receipt succeeded, so refetch once to run the success handling.
+          handled.refetched = true
+          void refetchReceipt()
+        } else if (receiptStatus === "reverted") {
+          if (handled.shown === "reverted") return
+          handled.shown = "reverted"
+          toast.error(`${action} failed. ${describeRevertedTransaction(receiptError)}`)
+        } else if (!handled.shown) {
+          handled.shown = "unknown"
+          // Clear the amount so it is not submitted twice.
+          setAmount?.("")
+          toast.error(
+            `${action} was submitted but its final status could not be confirmed. Check your wallet or explorer before retrying.`,
+          )
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setSettledReceiptError(receiptError)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [action, publicClient, hash, receiptError, receiptStatus, replacedBy, refetchReceipt, setAmount])
+
+  return Boolean(receiptError && hash) &&
+    receiptStatus !== "success" &&
+    !replacedBy &&
+    settledReceiptError !== receiptError
+}
 
 export function useReactorTransactions({
   transmutationOutput,
@@ -128,16 +277,19 @@ export function useReactorTransactions({
     data: approveHash,
     writeContract: writeApprove,
     isPending: isApproving,
+    error: approveWriteError,
   } = useWriteContract()
   const {
     data: fissionHash,
     writeContract: writeFission,
     isPending: isFissioning,
+    error: fissionWriteError,
   } = useWriteContract()
   const {
     data: fusionHash,
     writeContract: writeFusion,
     isPending: isFusing,
+    error: fusionWriteError,
   } = useWriteContract()
   const { writeContractAsync: writeNativeContract } = useWriteContract()
   const { sendTransactionAsync: sendNativeTransaction } = useSendTransaction()
@@ -147,36 +299,69 @@ export function useReactorTransactions({
     data: protonToNeutronHash,
     writeContract: writeProtonToNeutron,
     isPending: isProtonToNeutronPending,
+    error: protonToNeutronWriteError,
   } = useWriteContract()
   const {
     data: neutronToProtonHash,
     writeContract: writeNeutronToProton,
     isPending: isNeutronToProtonPending,
+    error: neutronToProtonWriteError,
   } = useWriteContract()
 
-  const { isLoading: isApprovingTx, isSuccess: isApproveSuccess } =
-    useWaitForTransactionReceipt({
-      hash: approveHash,
-    })
-  const { isLoading: isFissionTx, isSuccess: isFissionSuccess } =
-    useWaitForTransactionReceipt({
-      hash: fissionHash,
-    })
-  const { isLoading: isFusionTx, isSuccess: isFusionSuccess } =
-    useWaitForTransactionReceipt({
-      hash: fusionHash,
-    })
+  const {
+    isLoading: isApprovingTx,
+    isSuccess: isApproveSuccess,
+    error: approveReceiptError,
+    receiptStatus: approveReceiptStatus,
+    replacedBy: approveReplacedBy,
+    refetch: refetchApproveReceipt,
+  } = useReactorReceipt({
+    hash: approveHash,
+    chainId,
+  })
+  const {
+    isLoading: isFissionTx,
+    isSuccess: isFissionSuccess,
+    error: fissionReceiptError,
+    receiptStatus: fissionReceiptStatus,
+    replacedBy: fissionReplacedBy,
+    refetch: refetchFissionReceipt,
+  } = useReactorReceipt({
+    hash: fissionHash,
+    chainId,
+  })
+  const {
+    isLoading: isFusionTx,
+    isSuccess: isFusionSuccess,
+    error: fusionReceiptError,
+    receiptStatus: fusionReceiptStatus,
+    replacedBy: fusionReplacedBy,
+    refetch: refetchFusionReceipt,
+  } = useReactorReceipt({
+    hash: fusionHash,
+    chainId,
+  })
   const {
     isLoading: isProtonToNeutronTx,
     isSuccess: isProtonToNeutronSuccess,
-  } = useWaitForTransactionReceipt({
+    error: protonToNeutronReceiptError,
+    receiptStatus: protonToNeutronReceiptStatus,
+    replacedBy: protonToNeutronReplacedBy,
+    refetch: refetchProtonToNeutronReceipt,
+  } = useReactorReceipt({
     hash: protonToNeutronHash,
+    chainId,
   })
   const {
     isLoading: isNeutronToProtonTx,
     isSuccess: isNeutronToProtonSuccess,
-  } = useWaitForTransactionReceipt({
+    error: neutronToProtonReceiptError,
+    receiptStatus: neutronToProtonReceiptStatus,
+    replacedBy: neutronToProtonReplacedBy,
+    refetch: refetchNeutronToProtonReceipt,
+  } = useReactorReceipt({
     hash: neutronToProtonHash,
+    chainId,
   })
 
   useEffect(() => {
@@ -258,6 +443,61 @@ export function useReactorTransactions({
       toast.success("Neutron successfully transmuted to proton")
   }, [isNeutronToProtonSuccess])
 
+  const isCheckingApproveReceipt = useTransactionErrorFeedback({
+    action: "Approval",
+    publicClient,
+    hash: approveHash,
+    writeError: approveWriteError,
+    receiptError: approveReceiptError,
+    receiptStatus: approveReceiptStatus,
+    replacedBy: approveReplacedBy,
+    refetchReceipt: refetchApproveReceipt,
+  })
+  const isCheckingFissionReceipt = useTransactionErrorFeedback({
+    action: "Fission",
+    publicClient,
+    hash: fissionHash,
+    writeError: fissionWriteError,
+    receiptError: fissionReceiptError,
+    receiptStatus: fissionReceiptStatus,
+    replacedBy: fissionReplacedBy,
+    refetchReceipt: refetchFissionReceipt,
+    setAmount,
+  })
+  const isCheckingFusionReceipt = useTransactionErrorFeedback({
+    action: "Fusion",
+    publicClient,
+    hash: fusionHash,
+    writeError: fusionWriteError,
+    receiptError: fusionReceiptError,
+    receiptStatus: fusionReceiptStatus,
+    replacedBy: fusionReplacedBy,
+    refetchReceipt: refetchFusionReceipt,
+    setAmount,
+  })
+  const isCheckingProtonToNeutronReceipt = useTransactionErrorFeedback({
+    action: "Proton to neutron transmutation",
+    publicClient,
+    hash: protonToNeutronHash,
+    writeError: protonToNeutronWriteError,
+    receiptError: protonToNeutronReceiptError,
+    receiptStatus: protonToNeutronReceiptStatus,
+    replacedBy: protonToNeutronReplacedBy,
+    refetchReceipt: refetchProtonToNeutronReceipt,
+    setAmount,
+  })
+  const isCheckingNeutronToProtonReceipt = useTransactionErrorFeedback({
+    action: "Neutron to proton transmutation",
+    publicClient,
+    hash: neutronToProtonHash,
+    writeError: neutronToProtonWriteError,
+    receiptError: neutronToProtonReceiptError,
+    receiptStatus: neutronToProtonReceiptStatus,
+    replacedBy: neutronToProtonReplacedBy,
+    refetchReceipt: refetchNeutronToProtonReceipt,
+    setAmount,
+  })
+
   const parsedAmountForApproval = useMemo(() => {
     if (baseDecimalsNumber === undefined) return null
     if (!amount) return null
@@ -284,7 +524,12 @@ export function useReactorTransactions({
     isProtonToNeutronPending ||
     isProtonToNeutronTx ||
     isNeutronToProtonPending ||
-    isNeutronToProtonTx
+    isNeutronToProtonTx ||
+    isCheckingApproveReceipt ||
+    isCheckingFissionReceipt ||
+    isCheckingFusionReceipt ||
+    isCheckingProtonToNeutronReceipt ||
+    isCheckingNeutronToProtonReceipt
 
   const handleApprove = () => {
     if (!writeApprove) return
@@ -326,12 +571,26 @@ export function useReactorTransactions({
       throw new Error("Public client is not available")
     }
 
-    const receipt = await publicClient.waitForTransactionReceipt({ hash })
+    const replaced: { reason?: ReplacementReason } = {}
+    const receipt = await publicClient.waitForTransactionReceipt({
+      hash,
+      onReplaced: ({ reason }) => {
+        replaced.reason = reason
+      },
+    })
+    const outcome = transactionOutcome(receipt.status, replaced.reason)
 
-    if (receipt.status !== "success") {
+    if (outcome === "cancelled" || outcome === "replaced") {
+      const message = outcome === "cancelled" ? TX_CANCELLED : TX_REPLACED
+      throw Object.assign(new Error(message), { shortMessage: message, replacedBy: outcome })
+    }
+    if (outcome !== "success") {
       throw new Error("Transaction reverted")
     }
   }
+
+  const nativeReplacement = (error: unknown) =>
+    error instanceof Error && "replacedBy" in error ? error.replacedBy : undefined
 
   const assertNativeFlowContext = (
     expectedAddress: `0x${string}`,
@@ -479,6 +738,12 @@ export function useReactorTransactions({
               console.error("Native fission error:", error)
               refreshAfterNativeFlow()
 
+              // A cancelled or replaced step did nothing, so report the last finished step.
+              if (nativeReplacement(error)) {
+                if (fissionSubmitted) fissionSubmitted = false
+                else if (!wrapCompleted) wrapSubmitted = false
+              }
+
               if (isNativeFlowContextError(error)) {
                 if (wrapSubmitted) {
                   setAmount("")
@@ -508,7 +773,11 @@ export function useReactorTransactions({
                   "The wrap transaction was submitted but its final status could not be confirmed. Check your wallet before retrying.",
                 )
               } else {
-                toast.error("Native fission did not complete")
+                // The other transaction may have used the amount, so clear it.
+                if (nativeReplacement(error) === "replaced") setAmount("")
+                toast.error(
+                  `Native fission did not complete. ${describeTransactionError(error)}`,
+                )
               }
             } finally {
               setIsNativeFlowProcessing(false)
@@ -652,6 +921,13 @@ export function useReactorTransactions({
               console.error("Native fusion error:", error)
               refreshAfterNativeFlow()
 
+              // A cancelled or replaced step did nothing, so report the last finished step.
+              if (nativeReplacement(error)) {
+                if (transferSubmitted) transferSubmitted = false
+                else if (unwrapSubmitted && !unwrapCompleted) unwrapSubmitted = false
+                else if (!fusionCompleted) fusionSubmitted = false
+              }
+
               if (isNativeFlowContextError(error)) {
                 if (fusionSubmitted) {
                   setAmount("")
@@ -688,7 +964,11 @@ export function useReactorTransactions({
                   )
                 }
               } else {
-                toast.error("Native fusion did not complete")
+                // The other transaction may have used the amount, so clear it.
+                if (nativeReplacement(error) === "replaced") setAmount("")
+                toast.error(
+                  `Native fusion did not complete. ${describeTransactionError(error)}`,
+                )
               }
             } finally {
               setIsNativeFlowProcessing(false)
