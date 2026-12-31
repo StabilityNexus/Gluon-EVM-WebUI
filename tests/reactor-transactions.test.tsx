@@ -1,7 +1,7 @@
 import type { ReactNode } from "react"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { QueryClient, QueryClientProvider, notifyManager } from "@tanstack/react-query"
 import { createConfig, WagmiProvider } from "wagmi"
 import { connect } from "wagmi/actions"
 import { injected } from "wagmi/connectors"
@@ -23,7 +23,7 @@ const baseToken = "0x4444444444444444444444444444444444444444"
 const txHash = `0x${"ab".repeat(32)}` as const
 const replacementHash = `0x${"ef".repeat(32)}` as const
 type Input = Parameters<typeof useReactorTransactions>[0]
-type Mode = "reject" | "noFunds" | "revert" | "revertNoReason" | "replayNoFunds" | "rpcDown" | "success" | "replacedRevert" | "replacedSuccess"
+type Mode = "reject" | "noFunds" | "revert" | "revertNoReason" | "replayNoFunds" | "rpcDown" | "success" | "replacedRevert" | "replacedSuccess" | "cancelled" | "replacedByOther" | "replacedByOtherRevert"
 type RpcRequest = { method: string; params?: readonly unknown[] }
 type ReceiptStep = "success" | "reverted" | "missing" | "error" | Promise<unknown>
 type AfterReplay = ReceiptStep | ReceiptStep[]
@@ -51,7 +51,13 @@ const transaction = () => ({
 function makeProvider(mode: Mode, revertData?: Hex, afterReplay?: AfterReplay) {
   const calls: string[] = []
   const steps = afterReplay === undefined ? [] : [afterReplay].flat()
-  const replaced = mode === "replacedRevert" || mode === "replacedSuccess"
+  const replaced = ["replacedRevert", "replacedSuccess", "cancelled", "replacedByOther", "replacedByOtherRevert"].includes(mode)
+  const replacement = {
+    ...transaction(),
+    hash: replacementHash,
+    ...(mode === "cancelled" && { to: wallet }),
+    ...(mode.startsWith("replacedByOther") && { input: "0x12345678" }),
+  }
   const request = vi.fn(async ({ method, params }: RpcRequest) => {
     calls.push(method)
     if (method === "eth_getTransactionReceipt" && steps.length && calls.includes("eth_call")) {
@@ -89,7 +95,7 @@ function makeProvider(mode: Mode, revertData?: Hex, afterReplay?: AfterReplay) {
         }
         if (replaced) {
           return params?.[0] === replacementHash
-            ? { ...receipt(mode === "replacedSuccess" ? "0x1" : "0x0"), transactionHash: replacementHash }
+            ? { ...receipt(mode === "replacedRevert" || mode === "replacedByOtherRevert" ? "0x0" : "0x1"), transactionHash: replacementHash, to: replacement.to }
             : null
         }
         return receipt(mode === "success" ? "0x1" : "0x0")
@@ -97,7 +103,7 @@ function makeProvider(mode: Mode, revertData?: Hex, afterReplay?: AfterReplay) {
         if (replaced) {
           return params?.[0] === txHash
             ? { ...transaction(), blockHash: null, blockNumber: null, transactionIndex: null }
-            : { ...transaction(), hash: replacementHash }
+            : replacement
         }
         return transaction()
       case "eth_getBlockByNumber":
@@ -105,7 +111,7 @@ function makeProvider(mode: Mode, revertData?: Hex, afterReplay?: AfterReplay) {
           number: "0x10", hash: receipt("0x0").blockHash, timestamp: "0x1",
           gasLimit: "0x100000", gasUsed: "0x5208", size: "0x100",
           difficulty: "0x0", totalDifficulty: "0x0", uncles: [],
-          transactions: [{ ...transaction(), hash: replacementHash }],
+          transactions: [replacement],
         }
       case "eth_call":
         if (mode === "revertNoReason") return "0x"
@@ -144,7 +150,7 @@ function input(route: Input["route"]): Input {
   } as Input
 }
 
-async function setup(mode: Mode, route: Input["route"], revertData?: Hex, afterReplay?: AfterReplay) {
+async function setup(mode: Mode, route: Input["route"], revertData?: Hex, afterReplay?: AfterReplay, retry = false) {
   const provider = makeProvider(mode, revertData, afterReplay)
   const config = createConfig({
     chains: [sepolia],
@@ -153,7 +159,7 @@ async function setup(mode: Mode, route: Input["route"], revertData?: Hex, afterR
     pollingInterval: 50,
   })
   await connect(config, { connector: config.connectors[0] })
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = new QueryClient(retry ? {} : { defaultOptions: { queries: { retry: false } } })
   clients.push(client)
   const wrapper = ({ children }: { children: ReactNode }) => (
     <WagmiProvider config={config}>
@@ -174,6 +180,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  notifyManager.setScheduler((callback) => setTimeout(callback, 0))
   clients.splice(0).forEach((client) => client.clear())
   vi.restoreAllMocks()
 })
@@ -520,6 +527,68 @@ describe.each([
     expect(toast.success).not.toHaveBeenCalled()
     expect(view.result.current.isProcessing).toBe(false)
   })
+
+  it("reports a reverted speed-up and stops waiting when receipt queries retry", async () => {
+    const { view, props } = await setup(
+      "replacedRevert", route, reactorError("ReserveRatioOutOfRange"), undefined, true,
+    )
+    await submit(view)
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
+    expect(lastError()).toMatch(/failed.*ReserveRatioOutOfRange/)
+    expect(props.setAmount).not.toHaveBeenCalled()
+    expect(view.result.current.isProcessing).toBe(false)
+  })
+
+  it("keeps processing while a replaced send's revert reason is read", async () => {
+    const { view, provider } = await setup("replacedRevert", route, reactorError("ReserveRatioOutOfRange"))
+    const request = provider.request.getMockImplementation()!
+    provider.request.mockImplementation(async (args: RpcRequest) => {
+      if (args.method !== "eth_call") return request(args)
+      provider.calls.push(args.method)
+      return new Promise(() => {})
+    })
+    await submit(view)
+
+    await waitFor(() => expect(provider.calls).toContain("eth_call"))
+    view.rerender()
+    expect(view.result.current.isProcessing).toBe(true)
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  // Query results can render ahead of other pending updates, so the reason must be read in that render.
+  it.each([false, true])("does not report a cancelled send as done (query first: %s)", async (queryFirst) => {
+    if (queryFirst) notifyManager.setScheduler((callback) => callback())
+    const { view, props } = await setup("cancelled", route)
+    await submit(view)
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
+    expect(lastError()).toMatch(/did not complete\. The transaction was cancelled in your wallet\.$/)
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(props.setAmount).not.toHaveBeenCalled()
+    expect(view.result.current.isProcessing).toBe(false)
+  })
+
+  it.each([
+    ["replacedByOther", false],
+    ["replacedByOther", true],
+    ["replacedByOtherRevert", false],
+  ] as const)(
+    "does not report a send replaced by a different transaction as done (%s, query first: %s)",
+    async (mode, queryFirst) => {
+      if (queryFirst) notifyManager.setScheduler((callback) => callback())
+      const { view, props } = await setup(mode, route, reactorError("ReserveRatioOutOfRange"))
+      await submit(view)
+
+      await waitFor(() => expect(toast.error).toHaveBeenCalled())
+      await waitFor(() => expect(view.result.current.isProcessing).toBe(false))
+      expect(toast.error).toHaveBeenCalledTimes(1)
+      expect(lastError()).toMatch(/did not complete\. Your wallet replaced it with a different transaction\./)
+      expect(toast.success).not.toHaveBeenCalled()
+      if (action === "APPROVAL") expect(props.setAmount).not.toHaveBeenCalled()
+      else expect(props.setAmount).toHaveBeenCalledWith("")
+    },
+  )
 
   it.each(["success", "replacedSuccess"] as const)(
     "preserves a confirmed %s and the next amount through an RPC outage",

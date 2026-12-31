@@ -689,6 +689,88 @@ describe("reactor interaction", () => {
     expect(screen.getByRole("spinbutton")).toHaveValue(1)
   })
 
+  const replacedReceipt = (reason: "cancelled" | "replaced") =>
+    async ({ onReplaced }: { onReplaced?: (replacement: { reason: string }) => void }) => {
+      onReplaced?.({ reason })
+      return { status: "success" }
+    }
+
+  it.each([
+    ["cancelled", "The transaction was cancelled in your wallet.", 1],
+    ["replaced", "Your wallet replaced it with a different transaction. Check your wallet before retrying.", null],
+  ] as const)("stops native fission when the wrap is %s", async (reason, message, amount) => {
+    mocks.native = true
+    mocks.waitReceipt.mockImplementationOnce(replacedReceipt(reason))
+    renderPage()
+    fireEvent.click(screen.getByRole("button", { name: "ETH (native)" }))
+    inputAmount()
+    fireEvent.click(screen.getByRole("button", { name: "Split ETH" }))
+    await waitFor(() =>
+      expect(mocks.error).toHaveBeenCalledWith(`Native fission did not complete. ${message}`),
+    )
+    expect(mocks.writeNative).toHaveBeenCalledOnce()
+    expect(mocks.success).not.toHaveBeenCalled()
+    expect(screen.getByRole("spinbutton")).toHaveValue(amount)
+  })
+
+  it.each(["cancelled", "replaced"] as const)("offers the wrapped mode when the native fission step is %s", async (reason) => {
+    mocks.native = true
+    mocks.waitReceipt
+      .mockResolvedValueOnce({ status: "success" })
+      .mockResolvedValueOnce({ status: "success" })
+      .mockImplementationOnce(replacedReceipt(reason))
+    renderPage()
+    fireEvent.click(screen.getByRole("button", { name: "ETH (native)" }))
+    inputAmount()
+    fireEvent.click(screen.getByRole("button", { name: "Split ETH" }))
+    await waitFor(() =>
+      expect(mocks.error).toHaveBeenCalledWith(
+        "ETH was wrapped successfully, but fission did not finish. Continue from the wrapped base-asset mode.",
+      ),
+    )
+    expect(mocks.success).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [0, "cancelled", "Native fusion did not complete. The transaction was cancelled in your wallet.", 1],
+    [0, "replaced", "Native fusion did not complete. Your wallet replaced it with a different transaction. Check your wallet before retrying.", null],
+    [1, "cancelled", "Fusion succeeded, but unwrap did not. The wrapped native asset remains in your wallet.", null],
+    [2, "cancelled", "Fusion and unwrap succeeded, but the final ETH transfer did not. The native asset remains in your wallet.", null],
+  ] as const)("reports the last finished step when native fusion step %i is %s", async (step, reason, message, amount) => {
+    mocks.native = true
+    for (let i = 0; i < step; i++) mocks.waitReceipt.mockResolvedValueOnce({ status: "success" })
+    mocks.waitReceipt.mockImplementationOnce(replacedReceipt(reason))
+    renderPage()
+    chooseFrom("BUNDLE")
+    fireEvent.click(screen.getByRole("button", { name: "ETH (native)" }))
+    setRecipient(mocks.recipient)
+    inputAmount()
+    fireEvent.click(screen.getByRole("button", { name: "Redeem ETH" }))
+    await waitFor(() => expect(mocks.error).toHaveBeenCalledWith(message))
+    expect(mocks.success).not.toHaveBeenCalled()
+    expect(screen.getByRole("spinbutton")).toHaveValue(amount)
+  })
+
+  it("does not forward native output when the unwrap is replaced", async () => {
+    mocks.native = true
+    mocks.waitReceipt
+      .mockResolvedValueOnce({ status: "success" })
+      .mockImplementationOnce(replacedReceipt("replaced"))
+    renderPage()
+    chooseFrom("BUNDLE")
+    fireEvent.click(screen.getByRole("button", { name: "ETH (native)" }))
+    setRecipient(mocks.recipient)
+    inputAmount()
+    fireEvent.click(screen.getByRole("button", { name: "Redeem ETH" }))
+    await waitFor(() =>
+      expect(mocks.error).toHaveBeenCalledWith(
+        "Fusion succeeded, but unwrap did not. The wrapped native asset remains in your wallet.",
+      ),
+    )
+    expect(mocks.send).not.toHaveBeenCalled()
+    expect(mocks.success).not.toHaveBeenCalled()
+  })
+
   it("clears submitted native input when receipt confirmation is uncertain", async () => {
     mocks.native = true
     mocks.waitReceipt.mockRejectedValueOnce(new Error("RPC unavailable"))

@@ -7,6 +7,8 @@ import {
   formatUnits,
   parseUnits,
   type Hex,
+  type ReplacementReason,
+  type TransactionReceipt,
 } from "viem"
 import { StableCoinReactorABI } from "@/utils/abi/StableCoin"
 
@@ -178,3 +180,13 @@ export const describeTransactionError = (error: unknown) => {
 // Reason for a confirmed revert, ignoring errors from the replay.
 export const describeRevertedTransaction = (error: unknown) =>
   (error instanceof BaseError && revertReason(error)) || "The transaction reverted."
+
+export const TX_CANCELLED = "The transaction was cancelled in your wallet."
+export const TX_REPLACED =
+  "Your wallet replaced it with a different transaction. Check your wallet before retrying."
+
+// A cancelled or differently replaced send did not do the requested action.
+export const transactionOutcome = (
+  status: TransactionReceipt["status"] | undefined,
+  replacement?: ReplacementReason,
+) => (replacement === "cancelled" || replacement === "replaced" ? replacement : status)
